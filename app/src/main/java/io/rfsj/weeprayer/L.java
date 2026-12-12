@@ -70,6 +70,7 @@ public class L extends Service {
             }
         } catch (RuntimeException e) {
             running = false;
+            M.logEvt(this, "L FGS fallback: " + e.getClass().getSimpleName());
             M.alertNote(this, title, text, color, ring, max);
             stopSelf();
             return START_NOT_STICKY;

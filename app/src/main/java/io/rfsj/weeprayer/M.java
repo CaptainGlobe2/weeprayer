@@ -104,7 +104,7 @@ public class M extends Activity {
 
     // Config screen views & dynamic rows
     View leadRow, dndbRow, dndaRow, kaBtn, dtRow, ipRow;
-    TextView cfgLocBadge, dndBadge, batBadge, notifBadge, exactBadge, ovBadge, fsiBadge, testStatus;
+    TextView cfgLocBadge, dndBadge, batBadge, notifBadge, exactBadge, ovBadge, fsiBadge, testStatus, logView;
     EditText[] iqEdits = new EditText[5];
     Runnable pendingAlertClick;
 
@@ -243,6 +243,15 @@ public class M extends Activity {
         sp(c).edit().putString("te", err).apply();
     }
 
+    static void logEvt(Context c, String msg) {
+        String ts = Instant.now().atZone(P.Z).format(DateTimeFormatter.ofPattern("dd MMM HH:mm:ss", Locale.ENGLISH));
+        String prev = sp(c).getString("log", "");
+        String[] lines = prev.isEmpty() ? new String[0] : prev.split("\n");
+        StringBuilder sb = new StringBuilder(ts).append(" • ").append(msg);
+        for (int i = 0; i < Math.min(5, lines.length); i++) sb.append('\n').append(lines[i]);
+        sp(c).edit().putString("log", sb.toString()).apply();
+    }
+
     // ---------- scheduling: 12 rolling AlarmClock slots + independent silent maintenance slot ----------
     static void scheduleRing(Context c) {
         loc(c);
@@ -280,9 +289,12 @@ public class M extends Activity {
             }
         }
         if (!events.isEmpty()) {
-            sp(c).edit().putLong("rk", rk).putLong("nra", events.get(0)[0]).commit();
+            long[] first = events.get(0);
+            String name = first[2] == 5 ? "Last third" : P.nameAt((int) first[2], first[3]);
+            String label = first[1] == 4 ? name + " Iqamah" : (first[2] == 5 ? name : name + " Azaan");
+            sp(c).edit().putLong("rk", rk).putLong("nra", first[0]).putString("nrn", label).commit();
         } else {
-            sp(c).edit().putLong("rk", rk).remove("nra").commit();
+            sp(c).edit().putLong("rk", rk).remove("nra").remove("nrn").commit();
         }
     }
 
@@ -1344,6 +1356,11 @@ public class M extends Activity {
         testStatus.setPadding(U.dp(this, 4), U.dp(this, 10), U.dp(this, 4), 0);
         testStatus.setVisibility(View.GONE);
         testCard.addView(testStatus);
+
+        logView = U.txt(this, "", 11.5f, U.TXT_MUTED, false);
+        logView.setPadding(U.dp(this, 4), U.dp(this, 10), U.dp(this, 4), 0);
+        logView.setLineSpacing(0, 1.25f);
+        testCard.addView(logView);
         f.addView(testCard);
 
         LinearLayout aboutCard = U.card(this);
@@ -1745,6 +1762,15 @@ public class M extends Activity {
             setBadge(fsiBadge, getSystemService(NotificationManager.class).canUseFullScreenIntent(), "Allowed", "Tap to allow");
         }
         setBadge(ovBadge, Settings.canDrawOverlays(this), "Allowed", "Tap to allow");
+        if (logView != null) {
+            long nra = sp(this).getLong("nra", 0);
+            String nrn = sp(this).getString("nrn", "");
+            String head = nra > System.currentTimeMillis() && !nrn.isEmpty()
+                    ? "Next armed AlarmClock: " + nrn + " at " + fmt(this, P.hm(nra))
+                    : "No AlarmClock armed";
+            String lg = sp(this).getString("log", "");
+            logView.setText(lg.isEmpty() ? head : head + "\n\nRecent activity:\n" + lg);
+        }
     }
 
     void setBadge(TextView b, boolean ok, String okTxt, String warnTxt) {
