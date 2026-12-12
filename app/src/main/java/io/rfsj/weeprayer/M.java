@@ -417,7 +417,9 @@ public class M extends Activity {
         String id = ring ? "alarm_nv" : "beep_nv";
         NotificationChannel ch = new NotificationChannel(id, ring ? "Prayer alarm (sound only)" : "Prayer alert (single sound)",
                 NotificationManager.IMPORTANCE_HIGH);
-        ch.setSound(ring ? Settings.System.DEFAULT_ALARM_ALERT_URI : Settings.System.DEFAULT_NOTIFICATION_URI,
+        Uri snd = ring ? Settings.System.DEFAULT_ALARM_ALERT_URI : Settings.System.DEFAULT_NOTIFICATION_URI;
+        if (snd == null) snd = Settings.System.DEFAULT_RINGTONE_URI;
+        ch.setSound(snd,
                 new AudioAttributes.Builder()
                         .setUsage(ring ? AudioAttributes.USAGE_ALARM : AudioAttributes.USAGE_NOTIFICATION)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
