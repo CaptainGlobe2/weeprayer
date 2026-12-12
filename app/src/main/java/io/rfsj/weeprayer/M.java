@@ -18,6 +18,8 @@ import android.media.AudioAttributes;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.AlarmClock;
 import android.provider.Settings;
@@ -86,7 +88,7 @@ public class M extends Activity {
     TextView hdrLoc, hdrDate, hdrJumuah;
     LinearLayout heroCard, alertCard, l3Card;
     TextView heroBadge, heroMeta, heroName, heroCountdown, heroSub, heroIqamahPill;
-    View heroProgTrack, heroProgFill;
+    View heroDot, heroProgTrack, heroProgFill;
     TextView alertTitle, alertBody, alertAction;
     LinearLayout[] pRows = new LinearLayout[5];
     View[] pBars = new View[5];
@@ -504,21 +506,49 @@ public class M extends Activity {
     // ---------- lifecycle ----------
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
-        loc(this);
-        getWindow().setStatusBarColor(U.BG);
-        getWindow().setNavigationBarColor(U.BG);
+        try {
+            loc(this);
+            U.sync(this);
 
+            mainV = buildMain();
+            confV = buildConfig();
+            setContentView(mainV);
+            U.applySystemBars(this);
+
+            new Thread(() -> {
+                if (!fresh(this)) refresh(this);
+                after(this);
+                runOnUiThread(() -> {
+                    if (mainV != null) draw();
+                });
+            }).start();
+
+            if (!on(this, "setup", false)) firstRunSetup();
+        } catch (Throwable t) {
+            TextView err = new TextView(this);
+            err.setText("Startup error:\n" + android.util.Log.getStackTraceString(t));
+            err.setPadding(32, 64, 32, 32);
+            err.setTextColor(0xFFFFFFFF);
+            err.setBackgroundColor(0xFF111111);
+            setContentView(err);
+        }
+    }
+
+    void applyTheme(int mode) {
+        sp(this).edit().putInt("theme", mode).apply();
+        U.sync(this);
+        paintedChips = 0;
         mainV = buildMain();
         confV = buildConfig();
-        setContentView(mainV);
-
-        new Thread(() -> {
-            if (!fresh(this)) refresh(this);
-            after(this);
-            runOnUiThread(this::draw);
-        }).start();
-
-        if (!on(this, "setup", false)) firstRunSetup();
+        setContentView(inConf ? confV : mainV);
+        U.applySystemBars(this);
+        if (inConf) {
+            gates();
+            updatePermBadges();
+        } else {
+            draw();
+        }
+        W.all(this);
     }
 
     // ---------- first-run setup ----------
@@ -622,20 +652,24 @@ public class M extends Activity {
         startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
     }
 
+    final Handler ui = new Handler(Looper.getMainLooper());
     final Runnable tick = new Runnable() {
         @Override public void run() {
+            if (mainV == null) return;
             if (!inConf) draw();
             else updatePermBadges();
-            mainV.postDelayed(this, 1000);
+            ui.postDelayed(this, 1000);
         }
     };
 
     @Override protected void onResume() {
         super.onResume();
+        if (mainV == null) return;
         loc(this);
+        if (U.isDark(this) != U.DARK) applyTheme(U.themeMode(this));
         if (fresh(this) && sp(this).getLong("nra", 0) <= System.currentTimeMillis()) scheduleRing(this);
-        mainV.removeCallbacks(tick);
-        mainV.post(tick);
+        ui.removeCallbacks(tick);
+        ui.post(tick);
         if (awaitingBattery) {
             awaitingBattery = false;
             askAutoStart();
@@ -644,8 +678,14 @@ public class M extends Activity {
 
     @Override protected void onPause() {
         super.onPause();
-        mainV.removeCallbacks(tick);
+        ui.removeCallbacks(tick);
+        if (mainV == null) return;
         if (inConf) after(this);
+    }
+
+    @Override protected void onDestroy() {
+        ui.removeCallbacksAndMessages(null);
+        super.onDestroy();
     }
 
     @Override public void onBackPressed() {
@@ -673,13 +713,13 @@ public class M extends Activity {
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(U.dp(this, 18), U.dp(this, 14), U.dp(this, 18), U.dp(this, 24));
+        content.setPadding(U.dp(this, 20), U.dp(this, 16), U.dp(this, 20), U.dp(this, 28));
 
         // 1. Top Header
         LinearLayout hdr = new LinearLayout(this);
         hdr.setOrientation(LinearLayout.HORIZONTAL);
         hdr.setGravity(Gravity.CENTER_VERTICAL);
-        hdr.setLayoutParams(U.rowLp(this, 16));
+        hdr.setLayoutParams(U.rowLp(this, 18));
 
         LinearLayout hdrLeft = new LinearLayout(this);
         hdrLeft.setOrientation(LinearLayout.VERTICAL);
@@ -700,9 +740,9 @@ public class M extends Activity {
         dateRow.setOrientation(LinearLayout.HORIZONTAL);
         dateRow.setGravity(Gravity.CENTER_VERTICAL);
         dateRow.setPadding(0, U.dp(this, 4), 0, 0);
-        hdrDate = U.txt(this, "", 19f, U.TXT, true);
+        hdrDate = U.txt(this, "", 20f, U.TXT, true);
         dateRow.addView(hdrDate);
-        hdrJumuah = U.pill(this, "Jumu'ah", 0x26FBBF24, 0x66FBBF24, 0xFFFBBF24, 11f);
+        hdrJumuah = U.pill(this, "Jumu'ah", U.DARK ? 0x26FBBF24 : 0x1AF59E0B, 0, U.DARK ? 0xFFFBBF24 : 0xFFB45309, 10.5f);
         LinearLayout.LayoutParams jumLp = new LinearLayout.LayoutParams(-2, -2);
         jumLp.leftMargin = U.dp(this, 8);
         hdrJumuah.setVisibility(View.GONE);
@@ -711,60 +751,77 @@ public class M extends Activity {
 
         hdr.addView(hdrLeft, new LinearLayout.LayoutParams(0, -2, 1));
 
+        ImageView themeBtn = new ImageView(this);
+        themeBtn.setImageResource(R.drawable.ic_theme);
+        themeBtn.setColorFilter(U.TXT);
+        themeBtn.setPadding(U.dp(this, 10), U.dp(this, 10), U.dp(this, 10), U.dp(this, 10));
+        themeBtn.setBackground(U.ripple(this, U.CARD, U.STROKE, 20));
+        themeBtn.setContentDescription("Switch theme");
+        themeBtn.setOnClickListener(v -> applyTheme(U.DARK ? 1 : 2));
+        LinearLayout.LayoutParams tbLp = new LinearLayout.LayoutParams(U.dp(this, 40), U.dp(this, 40));
+        tbLp.rightMargin = U.dp(this, 8);
+        hdr.addView(themeBtn, tbLp);
+
         ImageView gear = new ImageView(this);
         gear.setImageResource(R.drawable.ic_settings);
-        gear.setPadding(U.dp(this, 11), U.dp(this, 11), U.dp(this, 11), U.dp(this, 11));
-        gear.setBackground(U.ripple(this, U.CARD, U.STROKE, 14));
+        gear.setColorFilter(U.TXT);
+        gear.setPadding(U.dp(this, 10), U.dp(this, 10), U.dp(this, 10), U.dp(this, 10));
+        gear.setBackground(U.ripple(this, U.CARD, U.STROKE, 20));
         gear.setContentDescription("Settings");
         gear.setOnClickListener(v -> showConfig(true));
-        hdr.addView(gear, new LinearLayout.LayoutParams(U.dp(this, 44), U.dp(this, 44)));
+        hdr.addView(gear, new LinearLayout.LayoutParams(U.dp(this, 40), U.dp(this, 40)));
         content.addView(hdr);
 
         // 2. Hero Card
         heroCard = new LinearLayout(this);
         heroCard.setOrientation(LinearLayout.VERTICAL);
-        heroCard.setPadding(U.dp(this, 20), U.dp(this, 18), U.dp(this, 20), U.dp(this, 18));
-        heroCard.setLayoutParams(U.rowLp(this, 14));
+        heroCard.setPadding(U.dp(this, 22), U.dp(this, 20), U.dp(this, 22), U.dp(this, 20));
+        heroCard.setLayoutParams(U.rowLp(this, 18));
+        if (!U.DARK) heroCard.setElevation(U.dp(this, 2));
 
         LinearLayout heroTop = new LinearLayout(this);
         heroTop.setOrientation(LinearLayout.HORIZONTAL);
         heroTop.setGravity(Gravity.CENTER_VERTICAL);
-        heroBadge = U.pill(this, "NEXT PRAYER", U.ACCENT_SOFT, 0, U.ACCENT_TXT, 10.5f);
-        heroBadge.setLetterSpacing(0.06f);
+        heroDot = new View(this);
+        LinearLayout.LayoutParams hdLp = new LinearLayout.LayoutParams(U.dp(this, 8), U.dp(this, 8));
+        hdLp.rightMargin = U.dp(this, 8);
+        heroTop.addView(heroDot, hdLp);
+        heroBadge = U.txt(this, "NEXT PRAYER", 11.5f, U.ACCENT_TXT, true);
+        heroBadge.setLetterSpacing(0.08f);
         heroTop.addView(heroBadge);
         heroTop.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-        heroMeta = U.txt(this, "", 12.5f, U.TXT_DIM, false);
+        heroMeta = U.tnum(U.txt(this, "", 12.5f, U.TXT_DIM, false));
         heroTop.addView(heroMeta);
         heroCard.addView(heroTop);
 
-        heroName = U.txt(this, "", 28f, U.TXT, true);
+        heroName = U.txt(this, "", 27f, U.TXT, true);
         heroName.setPadding(0, U.dp(this, 10), 0, 0);
         heroCard.addView(heroName);
 
         LinearLayout cdRow = new LinearLayout(this);
         cdRow.setOrientation(LinearLayout.HORIZONTAL);
         cdRow.setGravity(Gravity.BOTTOM);
-        cdRow.setPadding(0, U.dp(this, 2), 0, U.dp(this, 10));
-        heroCountdown = U.txt(this, "00:00", 36f, U.TXT, true);
-        heroCountdown.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        cdRow.setPadding(0, U.dp(this, 2), 0, U.dp(this, 12));
+        heroCountdown = U.tnum(U.txt(this, "00:00", 42f, U.TXT, false));
+        heroCountdown.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
         cdRow.addView(heroCountdown);
-        heroSub = U.txt(this, "  until Azaan", 13f, U.TXT_DIM, false);
-        heroSub.setPadding(0, 0, 0, U.dp(this, 5));
+        heroSub = U.txt(this, "  until Azaan", 13.5f, U.TXT_DIM, false);
+        heroSub.setPadding(0, 0, 0, U.dp(this, 7));
         cdRow.addView(heroSub);
         heroCard.addView(cdRow);
 
-        heroIqamahPill = U.pill(this, "", U.ACCENT_SOFT, 0x5510B981, U.ACCENT_TXT, 12f);
+        heroIqamahPill = U.tnum(U.pill(this, "", U.ACCENT_SOFT, 0, U.ACCENT_TXT, 12f));
         LinearLayout.LayoutParams iqPillLp = new LinearLayout.LayoutParams(-2, -2);
-        iqPillLp.bottomMargin = U.dp(this, 12);
+        iqPillLp.bottomMargin = U.dp(this, 16);
         heroCard.addView(heroIqamahPill, iqPillLp);
 
         FrameLayout progWrap = new FrameLayout(this);
         heroProgTrack = new View(this);
-        heroProgTrack.setBackground(U.round(0x26FFFFFF, 0, U.dp(this, 3)));
-        progWrap.addView(heroProgTrack, new FrameLayout.LayoutParams(-1, U.dp(this, 5)));
+        heroProgTrack.setBackground(U.round(U.DARK ? 0x22FFFFFF : 0x14000000, 0, U.dp(this, 3)));
+        progWrap.addView(heroProgTrack, new FrameLayout.LayoutParams(-1, U.dp(this, 4)));
         heroProgFill = new View(this);
         heroProgFill.setBackground(U.round(U.ACCENT, 0, U.dp(this, 3)));
-        progWrap.addView(heroProgFill, new FrameLayout.LayoutParams(0, U.dp(this, 5)));
+        progWrap.addView(heroProgFill, new FrameLayout.LayoutParams(0, U.dp(this, 4)));
         heroCard.addView(progWrap);
         content.addView(heroCard);
 
@@ -772,16 +829,16 @@ public class M extends Activity {
         alertCard = new LinearLayout(this);
         alertCard.setOrientation(LinearLayout.HORIZONTAL);
         alertCard.setGravity(Gravity.CENTER_VERTICAL);
-        alertCard.setBackground(U.ripple(this, U.WARN_BG, U.WARN_STROKE, 16));
-        alertCard.setPadding(U.dp(this, 16), U.dp(this, 12), U.dp(this, 14), U.dp(this, 12));
-        alertCard.setLayoutParams(U.rowLp(this, 14));
+        alertCard.setBackground(U.ripple(this, U.WARN_BG, U.WARN_STROKE, 18));
+        alertCard.setPadding(U.dp(this, 18), U.dp(this, 14), U.dp(this, 14), U.dp(this, 14));
+        alertCard.setLayoutParams(U.rowLp(this, 18));
         alertCard.setVisibility(View.GONE);
         alertCard.setOnClickListener(v -> { if (pendingAlertClick != null) pendingAlertClick.run(); });
 
         LinearLayout alertTxt = new LinearLayout(this);
         alertTxt.setOrientation(LinearLayout.VERTICAL);
         alertTitle = U.txt(this, "", 13.5f, U.WARN_TXT, true);
-        alertBody = U.txt(this, "", 12f, U.TXT_DIM, false);
+        alertBody = U.txt(this, "", 12.5f, U.TXT_DIM, false);
         alertBody.setPadding(0, U.dp(this, 2), 0, 0);
         alertTxt.addView(alertTitle);
         alertTxt.addView(alertBody);
@@ -795,37 +852,37 @@ public class M extends Activity {
 
         // 4. Today's Timetable Card
         LinearLayout schedCard = U.card(this);
-        schedCard.setPadding(U.dp(this, 8), U.dp(this, 14), U.dp(this, 8), U.dp(this, 8));
-        schedCard.setLayoutParams(U.rowLp(this, 14));
+        schedCard.setPadding(U.dp(this, 10), U.dp(this, 16), U.dp(this, 10), U.dp(this, 10));
+        schedCard.setLayoutParams(U.rowLp(this, 18));
 
         LinearLayout schedHdr = new LinearLayout(this);
         schedHdr.setOrientation(LinearLayout.HORIZONTAL);
-        schedHdr.setPadding(U.dp(this, 10), 0, U.dp(this, 10), U.dp(this, 10));
-        TextView shL = U.txt(this, "TODAY'S TIMETABLE", 11f, U.TXT_MUTED, true);
+        schedHdr.setPadding(U.dp(this, 12), 0, U.dp(this, 12), U.dp(this, 10));
+        TextView shL = U.txt(this, "TODAY", 11f, U.TXT_MUTED, true);
         shL.setLetterSpacing(0.08f);
-        TextView shR = U.txt(this, "AZAAN  •  IQAMAH", 11f, U.TXT_MUTED, true);
+        TextView shR = U.txt(this, "AZAAN / IQAMAH", 11f, U.TXT_MUTED, true);
         shR.setLetterSpacing(0.08f);
         schedHdr.addView(shL, new LinearLayout.LayoutParams(0, -2, 1));
         schedHdr.addView(shR);
         schedCard.addView(schedHdr);
 
         for (int i = 0; i < 5; i++) {
-            if (i > 0) schedCard.addView(U.divider(this));
+            if (i > 0) schedCard.addView(U.divider(this, 38));
             LinearLayout r = new LinearLayout(this);
             r.setOrientation(LinearLayout.HORIZONTAL);
             r.setGravity(Gravity.CENTER_VERTICAL);
-            r.setPadding(U.dp(this, 10), U.dp(this, 11), U.dp(this, 12), U.dp(this, 11));
+            r.setPadding(U.dp(this, 12), U.dp(this, 13), U.dp(this, 12), U.dp(this, 13));
 
-            View bar = new View(this);
-            bar.setBackground(U.round(col(i), 0, U.dp(this, 3)));
-            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(U.dp(this, 4), U.dp(this, 30));
-            bLp.rightMargin = U.dp(this, 12);
-            r.addView(bar, bLp);
+            View pDot = new View(this);
+            pDot.setBackground(U.round(col(i), 0, U.dp(this, 5)));
+            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(U.dp(this, 9), U.dp(this, 9));
+            bLp.rightMargin = U.dp(this, 14);
+            r.addView(pDot, bLp);
 
             LinearLayout nameWrap = new LinearLayout(this);
             nameWrap.setOrientation(LinearLayout.HORIZONTAL);
             nameWrap.setGravity(Gravity.CENTER_VERTICAL);
-            TextView nm = U.txt(this, P.N[i], 16f, U.TXT, false);
+            TextView nm = U.txt(this, P.N[i], 16.5f, U.TXT, false);
             TextView tag = U.pill(this, "NEXT", U.ACCENT_SOFT, 0, U.ACCENT_TXT, 10f);
             tag.setVisibility(View.GONE);
             LinearLayout.LayoutParams tagLp = new LinearLayout.LayoutParams(-2, -2);
@@ -837,16 +894,15 @@ public class M extends Activity {
             LinearLayout timesCol = new LinearLayout(this);
             timesCol.setOrientation(LinearLayout.VERTICAL);
             timesCol.setGravity(Gravity.END);
-            TextView az = U.txt(this, "", 16f, U.TXT, true);
-            az.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            TextView iq = U.txt(this, "", 11.5f, U.TXT_MUTED, false);
+            TextView az = U.tnum(U.txt(this, "", 16.5f, U.TXT, true));
+            TextView iq = U.tnum(U.txt(this, "", 12f, U.TXT_MUTED, false));
             iq.setPadding(0, U.dp(this, 2), 0, 0);
             timesCol.addView(az);
             timesCol.addView(iq);
             r.addView(timesCol);
 
             pRows[i] = r;
-            pBars[i] = bar;
+            pBars[i] = pDot;
             pNames[i] = nm;
             pTags[i] = tag;
             pAzaan[i] = az;
@@ -854,17 +910,16 @@ public class M extends Activity {
             schedCard.addView(r);
         }
 
-        tomorrowDivider = U.divider(this);
+        tomorrowDivider = U.divider(this, 38);
         tomorrowDivider.setVisibility(View.GONE);
         schedCard.addView(tomorrowDivider);
         tomorrowRow = new LinearLayout(this);
         tomorrowRow.setOrientation(LinearLayout.HORIZONTAL);
         tomorrowRow.setGravity(Gravity.CENTER_VERTICAL);
-        tomorrowRow.setPadding(U.dp(this, 14), U.dp(this, 11), U.dp(this, 12), U.dp(this, 10));
+        tomorrowRow.setPadding(U.dp(this, 14), U.dp(this, 13), U.dp(this, 12), U.dp(this, 10));
         tomorrowRow.setVisibility(View.GONE);
-        TextView tmLbl = U.txt(this, "Tomorrow's Fajr", 13.5f, U.ACCENT_TXT, true);
-        tomorrowTime = U.txt(this, "", 14f, U.TXT, true);
-        tomorrowTime.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        TextView tmLbl = U.txt(this, "Tomorrow's Fajr", 14f, U.ACCENT_TXT, true);
+        tomorrowTime = U.tnum(U.txt(this, "", 14f, U.TXT, true));
         tomorrowRow.addView(tmLbl, new LinearLayout.LayoutParams(0, -2, 1));
         tomorrowRow.addView(tomorrowTime);
         schedCard.addView(tomorrowRow);
@@ -872,12 +927,13 @@ public class M extends Activity {
 
         // 5. Reminders Card
         LinearLayout remCard = U.card(this);
-        remCard.setLayoutParams(U.rowLp(this, 14));
+        remCard.setLayoutParams(U.rowLp(this, 18));
         TextView remHdr = U.txt(this, "REMINDERS", 11f, U.TXT_MUTED, true);
         remHdr.setLetterSpacing(0.08f);
-        remHdr.setPadding(U.dp(this, 16), U.dp(this, 14), U.dp(this, 16), 0);
+        remHdr.setPadding(U.dp(this, 18), U.dp(this, 16), U.dp(this, 18), U.dp(this, 4));
         remCard.addView(remHdr);
         remCard.addView(switchRow("az", true, "At Azaan time", "Sounds when each azaan begins"));
+        remCard.addView(U.divider(this));
         remCard.addView(switchRow("ri", true, "Before Iqamah", "Warns you before the jama'ah starts"));
         riChipsRow = riChipRow();
         remCard.addView(riChipsRow);
@@ -887,31 +943,30 @@ public class M extends Activity {
         l3Card = U.card(this);
         l3Card.setOrientation(LinearLayout.HORIZONTAL);
         l3Card.setGravity(Gravity.CENTER_VERTICAL);
-        l3Card.setPadding(U.dp(this, 16), U.dp(this, 14), U.dp(this, 16), U.dp(this, 14));
-        l3Card.setLayoutParams(U.rowLp(this, 14));
+        l3Card.setPadding(U.dp(this, 18), U.dp(this, 16), U.dp(this, 18), U.dp(this, 16));
+        l3Card.setLayoutParams(U.rowLp(this, 18));
         l3Card.setVisibility(View.GONE);
 
-        View l3Bar = new View(this);
-        l3Bar.setBackground(U.round(col(5), 0, U.dp(this, 3)));
-        LinearLayout.LayoutParams l3bLp = new LinearLayout.LayoutParams(U.dp(this, 4), U.dp(this, 28));
-        l3bLp.rightMargin = U.dp(this, 12);
-        l3Card.addView(l3Bar, l3bLp);
+        View l3Dot = new View(this);
+        l3Dot.setBackground(U.round(col(5), 0, U.dp(this, 5)));
+        LinearLayout.LayoutParams l3bLp = new LinearLayout.LayoutParams(U.dp(this, 9), U.dp(this, 9));
+        l3bLp.rightMargin = U.dp(this, 14);
+        l3Card.addView(l3Dot, l3bLp);
 
         LinearLayout l3LeftCol = new LinearLayout(this);
         l3LeftCol.setOrientation(LinearLayout.VERTICAL);
-        l3LeftCol.addView(U.txt(this, "Last 1/3 of Night", 15f, U.TXT, true));
-        l3Left = U.txt(this, "", 12f, U.TXT_DIM, false);
+        l3LeftCol.addView(U.txt(this, "Last 1/3 of Night", 15.5f, U.TXT, true));
+        l3Left = U.txt(this, "", 12.5f, U.TXT_DIM, false);
         l3LeftCol.addView(l3Left);
         l3Card.addView(l3LeftCol, new LinearLayout.LayoutParams(0, -2, 1));
-        l3Time = U.txt(this, "", 16f, col(5), true);
-        l3Time.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        l3Time = U.tnum(U.txt(this, "", 16.5f, col(5), true));
         l3Card.addView(l3Time);
         content.addView(l3Card);
 
         // 7. Subtle status footer
-        footerText = U.txt(this, "", 12f, U.TXT_MUTED, false);
+        footerText = U.tnum(U.txt(this, "", 12.5f, U.TXT_MUTED, false));
         footerText.setGravity(Gravity.CENTER);
-        footerText.setPadding(U.dp(this, 8), U.dp(this, 4), U.dp(this, 8), U.dp(this, 8));
+        footerText.setPadding(U.dp(this, 8), U.dp(this, 4), U.dp(this, 8), U.dp(this, 12));
         footerText.setOnClickListener(v -> showConfig(true));
         content.addView(footerText);
 
@@ -939,9 +994,9 @@ public class M extends Activity {
         P.Phase ph = P.phase(l, now, iqAll(this));
         if (r == null || ph == null) {
             heroCard.setBackground(U.heroBg(this, U.ACCENT));
+            heroDot.setBackground(U.round(U.ACCENT, 0, U.dp(this, 4)));
             heroBadge.setText(fresh(this) ? "NO TIMES FOR TODAY" : "LOADING TIMES");
             heroBadge.setTextColor(U.ACCENT_TXT);
-            heroBadge.setBackground(U.round(U.ACCENT_SOFT, 0, U.dp(this, 99)));
             heroName.setText(isAdi ? "Adirampattinam" : "Dubai");
             heroMeta.setText(ym().toString());
             heroCountdown.setText("--:--");
@@ -951,8 +1006,10 @@ public class M extends Activity {
                 pRows[i].setBackground(null);
                 pRows[i].setAlpha(0.6f);
                 pNames[i].setText(P.name(i, d));
+                pNames[i].setTextColor(U.TXT);
                 pTags[i].setVisibility(View.GONE);
                 pAzaan[i].setText("--:--");
+                pAzaan[i].setTextColor(U.TXT);
                 pIqamah[i].setText("");
             }
             tomorrowDivider.setVisibility(View.GONE);
@@ -962,15 +1019,16 @@ public class M extends Activity {
             int nx = ph.nextIdx;
             boolean afterIshaToday = (P.at(d, r[5]) <= now);
 
-            int accent = col(ph.idx);
-            heroCard.setBackground(U.heroBg(this, accent));
-            heroBadge.setText(ph.iqamah ? "NEXT IQAMAH" : (afterIshaToday && nx >= 0) ? "TOMORROW • FAJR" : "NEXT PRAYER");
+            int rawAccent = col(ph.idx);
+            int accent = U.DARK ? rawAccent : U.blend(rawAccent, 0xFF0F172A, 0.25f);
+            heroCard.setBackground(U.heroBg(this, rawAccent));
+            heroDot.setBackground(U.round(accent, 0, U.dp(this, 4)));
+            heroBadge.setText(ph.iqamah ? "IQAMAH WINDOW" : (afterIshaToday && nx >= 0) ? "TOMORROW • FAJR" : "NEXT PRAYER");
             heroBadge.setTextColor(accent);
-            heroBadge.setBackground(U.round(U.blend(U.CARD, accent, 0.22f), 0, U.dp(this, 99)));
 
             String azTxt = fmt(this, P.hm(ph.azaan)), iqTxt = fmt(this, P.hm(ph.iqamahAt));
             heroName.setText(P.nameAt(ph.idx, ph.azaan) + (ph.iqamah ? " Iqamah" : ""));
-            heroMeta.setText(ph.iqamah ? "Azaan was " + azTxt : "Azaan " + azTxt);
+            heroMeta.setText(ph.iqamah ? "Azaan " + azTxt : "Azaan " + azTxt);
             if (!ph.iqamah && nx < 0) {
                 heroCountdown.setText("Done");
                 heroSub.setText("  for today");
@@ -979,11 +1037,11 @@ public class M extends Activity {
                 heroCountdown.setText(P.leftClock(ph.target() - now + 999));
                 heroSub.setText(ph.iqamah ? "  until Iqamah" : "  until Azaan");
                 heroIqamahPill.setVisibility(View.VISIBLE);
+                heroIqamahPill.setTextColor(accent);
+                heroIqamahPill.setBackground(U.round(U.blend(U.CARD, rawAccent, U.DARK ? 0.20f : 0.12f), 0, U.dp(this, 99)));
                 if (ph.iqamah && nx >= 0) {
-                    heroIqamahPill.setText("Next Azaan  •  " + P.nameAt(ph.nextIdx, ph.nextAzaan) + " "
-                            + fmt(this, P.hm(ph.nextAzaan)) + "  •  in " + P.left(ph.nextAzaan - now));
-                } else if (ph.iqamah) {
-                    heroIqamahPill.setText("Iqamah at " + iqTxt);
+                    heroIqamahPill.setText("Next: " + P.nameAt(ph.nextIdx, ph.nextAzaan) + " "
+                            + fmt(this, P.hm(ph.nextAzaan)) + "  •  " + P.left(ph.nextAzaan - now));
                 } else {
                     heroIqamahPill.setText("Iqamah at " + iqTxt);
                 }
@@ -1006,13 +1064,14 @@ public class M extends Activity {
                 boolean isNowWin = (now >= pMs && now < pMs + iq(this, i) * 60000L);
                 boolean passed = pMs <= now && !isNowWin;
 
+                int rowAccent = U.DARK ? col(i) : U.blend(col(i), 0xFF0F172A, 0.22f);
                 boolean focus = ph.iqamah ? isNowWin : isNext;
-                pRows[i].setBackground(focus ? U.round(U.CARD_HI, U.blend(U.STROKE, col(i), 0.35f), U.dp(this, 14)) : null);
-                pRows[i].setAlpha(passed ? 0.48f : 1f);
+                pRows[i].setBackground(focus ? U.round(U.CARD_HI, U.blend(U.STROKE, col(i), 0.28f), U.dp(this, 16)) : null);
+                pRows[i].setAlpha(passed ? 0.45f : 1f);
 
                 pNames[i].setText(P.name(i, d));
                 pNames[i].setTextColor(U.TXT);
-                pNames[i].setTypeface(isNext || isNowWin ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+                pNames[i].setTypeface(isNext || isNowWin ? Typeface.create("sans-serif-medium", Typeface.BOLD) : Typeface.DEFAULT);
 
                 if (isNowWin) {
                     pTags[i].setVisibility(View.VISIBLE);
@@ -1022,14 +1081,14 @@ public class M extends Activity {
                 } else if (isNext) {
                     pTags[i].setVisibility(View.VISIBLE);
                     pTags[i].setText("NEXT");
-                    pTags[i].setTextColor(col(i));
-                    pTags[i].setBackground(U.round(U.blend(U.CARD, col(i), 0.20f), 0, U.dp(this, 99)));
+                    pTags[i].setTextColor(rowAccent);
+                    pTags[i].setBackground(U.round(U.blend(U.CARD, col(i), U.DARK ? 0.20f : 0.12f), 0, U.dp(this, 99)));
                 } else {
                     pTags[i].setVisibility(View.GONE);
                 }
 
                 pAzaan[i].setText(fmt(this, r[i + 1]));
-                pAzaan[i].setTextColor(isNext ? col(i) : U.TXT);
+                pAzaan[i].setTextColor(isNext ? rowAccent : U.TXT);
                 pIqamah[i].setText("Iqamah " + fmt(this, P.addMinutesHm(r[i + 1], iq(this, i))));
             }
 
@@ -1038,7 +1097,7 @@ public class M extends Activity {
             tomorrowDivider.setVisibility(showTom ? View.VISIBLE : View.GONE);
             tomorrowRow.setVisibility(showTom ? View.VISIBLE : View.GONE);
             if (showTom) {
-                tomorrowTime.setText(fmt(this, tom[1]) + "  (" + fmt(this, P.addMinutesHm(tom[1], iq(this, 0))) + ")");
+                tomorrowTime.setText(fmt(this, tom[1]) + "  •  Iqamah " + fmt(this, P.addMinutesHm(tom[1], iq(this, 0))));
             }
 
             boolean showL3 = on(this, "l3", false);
@@ -1050,10 +1109,15 @@ public class M extends Activity {
             }
         }
 
+        long nra = sp(this).getLong("nra", 0);
+        String nrn = sp(this).getString("nrn", "");
+        String nxtTxt = nra > now && !nrn.isEmpty()
+                ? "Next alarm: " + nrn + " at " + fmt(this, P.hm(nra)) + "\n"
+                : "";
         String preTxt = on(this, "np", true) ? "Countdown " + val(this, "lead", 20, 1, 180) + "m before Azaan" : "Countdown Off";
         String dndTxt = on(this, "dnd", false) ? "DND " + val(this, "dndb", 5, 1, 120) + "m/" + val(this, "dnda", 35, 1, 120) + "m" : "DND Off";
         String srcTxt = isAdi ? "Siddiq Palli Timetable" : "Khaleej Times";
-        footerText.setText(preTxt + "  •  " + dndTxt + "\n" + srcTxt + " • Tap to configure");
+        footerText.setText(nxtTxt + preTxt + "  •  " + dndTxt + "  •  " + srcTxt);
 
         paintChips();
         updateAlertBanner();
@@ -1158,6 +1222,7 @@ public class M extends Activity {
 
         ImageView backBtn = new ImageView(this);
         backBtn.setImageResource(R.drawable.ic_back);
+        backBtn.setColorFilter(U.TXT);
         backBtn.setPadding(U.dp(this, 10), U.dp(this, 10), U.dp(this, 10), U.dp(this, 10));
         backBtn.setBackground(U.ripple(this, 0, 0, 12));
         backBtn.setContentDescription("Back");
@@ -1177,7 +1242,7 @@ public class M extends Activity {
 
         LinearLayout f = new LinearLayout(this);
         f.setOrientation(LinearLayout.VERTICAL);
-        f.setPadding(U.dp(this, 16), U.dp(this, 4), U.dp(this, 16), U.dp(this, 32));
+        f.setPadding(U.dp(this, 18), U.dp(this, 4), U.dp(this, 18), U.dp(this, 36));
 
         // 0. Location & Profile
         f.addView(U.sectionLabel(this, "Location & Profile"));
@@ -1186,6 +1251,12 @@ public class M extends Activity {
         locCard.addView(U.divider(this));
         locCard.addView(nameRow("name", "Name (optional)"));
         f.addView(locCard);
+
+        // 0b. Appearance
+        f.addView(U.sectionLabel(this, "Appearance"));
+        LinearLayout appCard = U.card(this);
+        appCard.addView(appearanceRow());
+        f.addView(appCard);
 
         // 1. Display
         f.addView(U.sectionLabel(this, "Display"));
@@ -1386,11 +1457,38 @@ public class M extends Activity {
     }
 
     // ---------- config row builders ----------
+    LinearLayout appearanceRow() {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(U.dp(this, 18), U.dp(this, 14), U.dp(this, 18), U.dp(this, 14));
+        r.addView(U.txt(this, "Theme", 15f, U.TXT, false), new LinearLayout.LayoutParams(0, -2, 1));
+
+        LinearLayout seg = new LinearLayout(this);
+        seg.setOrientation(LinearLayout.HORIZONTAL);
+        seg.setBackground(U.round(U.SEG_BG, U.STROKE, U.dp(this, 12)));
+        seg.setPadding(U.dp(this, 3), U.dp(this, 3), U.dp(this, 3), U.dp(this, 3));
+
+        int cur = U.themeMode(this);
+        String[] labels = {"Auto", "Light", "Dark"};
+        for (int i = 0; i < 3; i++) {
+            final int mode = i;
+            boolean sel = (cur == i);
+            TextView b = U.txt(this, labels[i], 12.5f, sel ? U.ACCENT_ON : U.TXT_DIM, true);
+            b.setPadding(U.dp(this, 12), U.dp(this, 6), U.dp(this, 12), U.dp(this, 6));
+            if (sel) b.setBackground(U.round(U.ACCENT, 0, U.dp(this, 9)));
+            b.setOnClickListener(v -> applyTheme(mode));
+            seg.addView(b);
+        }
+        r.addView(seg);
+        return r;
+    }
+
     LinearLayout locationRow() {
         LinearLayout r = new LinearLayout(this);
         r.setOrientation(LinearLayout.HORIZONTAL);
         r.setGravity(Gravity.CENTER_VERTICAL);
-        r.setPadding(U.dp(this, 16), U.dp(this, 13), U.dp(this, 16), U.dp(this, 13));
+        r.setPadding(U.dp(this, 18), U.dp(this, 14), U.dp(this, 18), U.dp(this, 14));
 
         LinearLayout tx = new LinearLayout(this);
         tx.setOrientation(LinearLayout.VERTICAL);
@@ -1402,7 +1500,7 @@ public class M extends Activity {
 
         LinearLayout seg = new LinearLayout(this);
         seg.setOrientation(LinearLayout.HORIZONTAL);
-        seg.setBackground(U.round(U.BG, U.STROKE, U.dp(this, 10)));
+        seg.setBackground(U.round(U.SEG_BG, U.STROKE, U.dp(this, 12)));
         seg.setPadding(U.dp(this, 3), U.dp(this, 3), U.dp(this, 3), U.dp(this, 3));
 
         TextView bDub = U.txt(this, "Dubai", 12.5f, U.TXT, true);
@@ -1414,10 +1512,10 @@ public class M extends Activity {
 
         Runnable paint = () -> {
             boolean isAdi = adi(this);
-            bDub.setBackground(!isAdi ? U.round(U.ACCENT, 0, U.dp(this, 8)) : null);
-            bDub.setTextColor(!isAdi ? 0xFF06281E : U.TXT_DIM);
-            bAdi.setBackground(isAdi ? U.round(U.ACCENT, 0, U.dp(this, 8)) : null);
-            bAdi.setTextColor(isAdi ? 0xFF06281E : U.TXT_DIM);
+            bDub.setBackground(!isAdi ? U.round(U.ACCENT, 0, U.dp(this, 9)) : null);
+            bDub.setTextColor(!isAdi ? U.ACCENT_ON : U.TXT_DIM);
+            bAdi.setBackground(isAdi ? U.round(U.ACCENT, 0, U.dp(this, 9)) : null);
+            bAdi.setTextColor(isAdi ? U.ACCENT_ON : U.TXT_DIM);
         };
         paint.run();
 
@@ -1433,6 +1531,7 @@ public class M extends Activity {
                 runOnUiThread(() -> {
                     confV = buildConfig();
                     setContentView(confV);
+                    U.applySystemBars(this);
                     gates();
                     updatePermBadges();
                     draw();
@@ -1475,7 +1574,7 @@ public class M extends Activity {
         LinearLayout r = new LinearLayout(this);
         r.setOrientation(LinearLayout.HORIZONTAL);
         r.setGravity(Gravity.CENTER_VERTICAL);
-        r.setPadding(U.dp(this, 16), U.dp(this, 13), U.dp(this, 16), U.dp(this, 13));
+        r.setPadding(U.dp(this, 18), U.dp(this, 14), U.dp(this, 18), U.dp(this, 14));
 
         LinearLayout tx = new LinearLayout(this);
         tx.setOrientation(LinearLayout.VERTICAL);
@@ -1515,14 +1614,19 @@ public class M extends Activity {
     }
 
     LinearLayout riChipRow() {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(U.dp(this, 16), U.dp(this, 2), U.dp(this, 16), U.dp(this, 16));
+
         LinearLayout r = new LinearLayout(this);
         r.setOrientation(LinearLayout.HORIZONTAL);
-        r.setPadding(U.dp(this, 12), 0, U.dp(this, 12), U.dp(this, 14));
+        r.setBackground(U.round(U.SEG_BG, U.STROKE, U.dp(this, 13)));
+        r.setPadding(U.dp(this, 4), U.dp(this, 4), U.dp(this, 4), U.dp(this, 4));
         for (int i = 0; i < riChips.length; i++) {
             final int k = i;
-            TextView chip = U.txt(this, "", 12.5f, U.TXT_DIM, true);
+            TextView chip = U.tnum(U.txt(this, "", 12.5f, U.TXT_DIM, true));
             chip.setGravity(Gravity.CENTER);
-            chip.setPadding(0, U.dp(this, 9), 0, U.dp(this, 9));
+            chip.setPadding(0, U.dp(this, 8), 0, U.dp(this, 8));
             chip.setOnClickListener(v -> {
                 if (!v.isEnabled()) return;
                 if (k < RI_PRESETS.length) setBeforeIq(RI_PRESETS[k]);
@@ -1530,10 +1634,10 @@ public class M extends Activity {
             });
             riChips[i] = chip;
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
-            lp.leftMargin = lp.rightMargin = U.dp(this, 4);
             r.addView(chip, lp);
         }
-        return r;
+        wrap.addView(r);
+        return wrap;
     }
 
     void paintChips() {
@@ -1548,8 +1652,8 @@ public class M extends Activity {
             boolean custom = i == RI_PRESETS.length;
             boolean sel = custom ? !preset : RI_PRESETS[i] == mins;
             riChips[i].setText(custom ? (preset ? "Custom" : mins + " min") : RI_PRESETS[i] + " min");
-            riChips[i].setTextColor(sel ? 0xFF06281E : U.TXT_DIM);
-            riChips[i].setBackground(U.ripple(this, sel ? U.ACCENT : U.BG, sel ? 0 : U.STROKE, 10));
+            riChips[i].setTextColor(sel ? U.ACCENT_ON : U.TXT_DIM);
+            riChips[i].setBackground(sel ? U.round(U.ACCENT, 0, U.dp(this, 10)) : U.ripple(this, 0, 0, 10));
         }
         en(riChipsRow, enabled);
     }
@@ -1586,7 +1690,7 @@ public class M extends Activity {
 
         LinearLayout seg = new LinearLayout(this);
         seg.setOrientation(LinearLayout.HORIZONTAL);
-        seg.setBackground(U.round(U.BG, U.STROKE, U.dp(this, 10)));
+        seg.setBackground(U.round(U.SEG_BG, U.STROKE, U.dp(this, 12)));
         seg.setPadding(U.dp(this, 3), U.dp(this, 3), U.dp(this, 3), U.dp(this, 3));
 
         TextView bOn = U.txt(this, onLabel, 12.5f, U.TXT, true);
@@ -1598,10 +1702,10 @@ public class M extends Activity {
 
         Runnable paint = () -> {
             boolean isOn = on(this, key, def);
-            bOn.setBackground(isOn ? U.round(U.ACCENT, 0, U.dp(this, 8)) : null);
-            bOn.setTextColor(isOn ? 0xFF06281E : U.TXT_DIM);
-            bOff.setBackground(!isOn ? U.round(U.ACCENT, 0, U.dp(this, 8)) : null);
-            bOff.setTextColor(!isOn ? 0xFF06281E : U.TXT_DIM);
+            bOn.setBackground(isOn ? U.round(U.ACCENT, 0, U.dp(this, 9)) : null);
+            bOn.setTextColor(isOn ? U.ACCENT_ON : U.TXT_DIM);
+            bOff.setBackground(!isOn ? U.round(U.ACCENT, 0, U.dp(this, 9)) : null);
+            bOff.setTextColor(!isOn ? U.ACCENT_ON : U.TXT_DIM);
         };
         paint.run();
 
@@ -1634,7 +1738,7 @@ public class M extends Activity {
         LinearLayout pill = new LinearLayout(this);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setBackground(U.round(U.BG, U.STROKE, U.dp(this, 12)));
+        pill.setBackground(U.round(U.SEG_BG, U.STROKE, U.dp(this, 12)));
 
         TextView minus = U.txt(this, "−", 16f, U.TXT, true);
         minus.setGravity(Gravity.CENTER);
@@ -1644,7 +1748,8 @@ public class M extends Activity {
         e.setInputType(InputType.TYPE_CLASS_NUMBER);
         e.setTextColor(U.TXT);
         e.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        e.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        e.setTypeface(Typeface.DEFAULT_BOLD);
+        e.setFontFeatureSettings("tnum");
         e.setGravity(Gravity.CENTER);
         e.setBackground(null);
         e.setPadding(U.dp(this, 4), U.dp(this, 6), U.dp(this, 4), U.dp(this, 6));
